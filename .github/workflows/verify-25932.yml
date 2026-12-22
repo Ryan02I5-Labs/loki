@@ -8,10 +8,29 @@ on:
 permissions:
   contents: read
 
+env:
+  PKG: ./pkg/storage/stores/shipper/indexshipper
+
 jobs:
-  downloads-package:
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: downloads-race
+            run: |
+              test -z "$(gofmt -l $PKG/downloads)"
+              go vet $PKG/downloads/
+              go test $PKG/downloads/ -race -count=1 -v
+          - name: other-indexshipper-packages
+            run: go test $PKG/... -count=1
+          - name: control-without-fix
+            run: |
+              curl -fsSL -o $PKG/downloads/index_set.go https://raw.githubusercontent.com/grafana/loki/2780c19422fd954eea9419571011e0c19747cba9/pkg/storage/stores/shipper/indexshipper/downloads/index_set.go
+              if go test $PKG/downloads/ -run 'TestTable_CleanupBrokenCommonIndexSetKeepsUserIndexSets' -count=1 -v; then echo "CONTROL: test passed without the fix"; exit 1; else echo "CONTROL: test failed without the fix"; fi
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,11 +38,5 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: gofmt
-        run: test -z "$(gofmt -l pkg/storage/stores/shipper/indexshipper/downloads)"
-      - name: go vet
-        run: go vet ./pkg/storage/stores/shipper/indexshipper/downloads/
-      - name: new tests
-        run: go test ./pkg/storage/stores/shipper/indexshipper/downloads/ -run 'TestTable_CleanupBrokenCommonIndexSetKeepsUserIndexSets|TestTable_DropUnusedIndexRemovesTableDirectory' -count=1 -v
-      - name: package tests
-        run: go test ./pkg/storage/stores/shipper/indexshipper/downloads/ -count=1
+      - name: test
+        run: ${{ matrix.run }}
