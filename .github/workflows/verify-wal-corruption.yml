@@ -1,0 +1,70 @@
+name: verify-wal-corruption
+
+on:
+  push:
+    branches:
+      - verify-wal-corruption-*
+
+permissions:
+  contents: read
+
+jobs:
+  ingester:
+    name: ingester (${{ matrix.ref }}, ${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, v3.7.11]
+        variant: [unchanged, reader-err-checked]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: test
+          sparse-checkout: |
+            pkg/ingester
+            verify
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: grafana/loki
+          ref: ${{ matrix.ref }}
+          path: loki
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: loki/go.mod
+          cache-dependency-path: loki/go.sum
+      - name: Prepare
+        working-directory: loki
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          git log -1 --format=%H
+          cp ../test/pkg/ingester/wal_corruption_test.go pkg/ingester/
+          if [ "$VARIANT" = reader-err-checked ]; then python3 ../test/verify/check_reader_err.py; fi
+          git diff
+          test -z "$(gofmt -l pkg/ingester)"
+          go vet ./pkg/ingester/
+      - name: New test, 5 runs with the race detector
+        working-directory: loki
+        run: go test -race ./pkg/ingester/ -run TestIngesterWALCorruptionIsCounted -count=5 -v
+      - name: Package tests without the new test
+        if: always() && matrix.variant == 'reader-err-checked'
+        working-directory: loki
+        run: go test ./pkg/ingester/... -skip TestIngesterWALCorruptionIsCounted -count=1
+      - name: golangci-lint
+        if: always() && matrix.ref == 'main' && matrix.variant == 'reader-err-checked'
+        working-directory: loki
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --timeout 15m --build-tags linux ./pkg/ingester/...
+
+  release-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: verify
+      - run: python3 verify/release_image.py grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
