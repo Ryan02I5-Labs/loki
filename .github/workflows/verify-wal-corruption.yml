@@ -9,42 +9,56 @@ permissions:
   contents: read
 
 jobs:
-  same-runner:
-    name: same runner (${{ matrix.ref }}, ${{ matrix.copy }})
+  recovery:
+    name: recovery (${{ matrix.variant }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        ref: [main, v3.7.11]
-        copy: [1, 2, 3, 4]
+        variant: [test-only, test-and-fix]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: test
-          sparse-checkout: verify
+          sparse-checkout: pkg/ingester
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: grafana/loki
-          ref: ${{ matrix.ref }}
+          ref: 49cc52b0b7befa0cfe660dafc47edb05f843e831
           path: loki
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: loki/go.mod
           cache-dependency-path: loki/go.sum
-      - name: Alternate both builds
+      - name: Prepare
+        working-directory: loki
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          cp ../test/pkg/ingester/recovery_test.go pkg/ingester/
+          if [ "$VARIANT" = test-and-fix ]; then cp ../test/pkg/ingester/recovery.go pkg/ingester/; fi
+          git diff
+          test -z "$(gofmt -l pkg/ingester)"
+          go vet ./pkg/ingester/
+      - name: New test, 20 runs with the race detector
+        working-directory: loki
+        run: go test -race ./pkg/ingester/ -run '^TestRecoverWALReturnsReaderError$' -count=20
+      - name: Damaged files, 5 runs with the race detector
+        if: matrix.variant == 'test-and-fix'
         working-directory: loki
         run: |
-          grep -m1 'model name' /proc/cpuinfo
-          go test -race -c -o /tmp/unchanged ./pkg/ingester/
-          python3 ../test/verify/check_reader_err.py
-          go test -race -c -o /tmp/reader-err-checked ./pkg/ingester/
-          cd pkg/ingester
-          for n in 1 2 3 4 5 6 7 8; do
-            for v in unchanged reader-err-checked; do
-              if "/tmp/$v" -test.run '^TestGetStreamRates$' >/tmp/out 2>&1; then r=pass; else r=fail; fi
-              echo "RESULT $v $r"
-            done
-          done
+          cp ../test/pkg/ingester/wal_corruption_test.go pkg/ingester/
+          sed -i '/^\/\/ TestRecoverWALReturnsReaderError/,$d' pkg/ingester/wal_corruption_test.go
+          go test -race ./pkg/ingester/ -run '^TestIngesterWALCorruptionIsCounted$' -count=5
+          rm pkg/ingester/wal_corruption_test.go
+      - name: Package tests with the race detector
+        if: matrix.variant == 'test-and-fix'
+        working-directory: loki
+        run: go test -race ./pkg/ingester/... -count=1
+      - name: golangci-lint
+        if: matrix.variant == 'test-and-fix'
+        working-directory: loki
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --timeout 15m --build-tags linux ./pkg/ingester/...
