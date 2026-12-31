@@ -42,6 +42,8 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 		pushAfterCheckpoint bool
 		// pushAfterDamage writes another batch in a run that started on the damaged files.
 		pushAfterDamage bool
+		// checkpointAfterDamage completes a checkpoint at the end of that run.
+		checkpointAfterDamage bool
 		// damage changes the files. ends[i] is the size of segment 0 after push i of the first run.
 		damage func(t *testing.T, walDir string, ends []int64)
 
@@ -161,6 +163,17 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 			expectedEntries: 19,
 			expectedSegment: 1,
 		},
+		{
+			// The checkpoint replaces the damaged segment, so the next run is clean again.
+			name:                  "flipped byte followed by a run that completes a checkpoint",
+			segments:              1,
+			pushAfterDamage:       true,
+			checkpointAfterDamage: true,
+			damage: func(t *testing.T, walDir string, ends []int64) {
+				flipByte(t, wlog.SegmentName(walDir, 0), (ends[9]+ends[10])/2)
+			},
+			expectedEntries: 30,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			walDir := t.TempDir()
@@ -209,6 +222,9 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 				i := startWALTestIngester(t, walDir)
 				for n := 0; n < walCorruptionTestEntries; n++ {
 					push(i)
+				}
+				if tc.checkpointAfterDamage {
+					writeTestCheckpoint(t, i)
 				}
 				require.NoError(t, services.StopAndAwaitTerminated(context.Background(), i))
 			}
@@ -289,20 +305,4 @@ func flipByte(t testing.TB, path string, offset int64) {
 	require.Less(t, offset, int64(len(data)))
 	data[offset] ^= 0xff
 	require.NoError(t, os.WriteFile(path, data, 0o600))
-}
-
-// TestRecoverWALReturnsReaderError is the smallest form of the same check.
-func TestRecoverWALReturnsReaderError(t *testing.T) {
-	dir := t.TempDir()
-	w, err := wlog.NewSize(nil, nil, dir, walSegmentSize, compression.None)
-	require.NoError(t, err)
-	require.NoError(t, w.Log([]byte("record")))
-	require.NoError(t, w.Close())
-	flipByte(t, wlog.SegmentName(dir, 0), 7) // first byte after the record header
-
-	segments, err := wlog.NewSegmentsReader(dir)
-	require.NoError(t, err)
-	defer segments.Close()
-
-	require.ErrorContains(t, RecoverWAL(context.Background(), wlog.NewReader(segments), NewMemRecoverer()), "unexpected checksum")
 }

@@ -1,7 +1,7 @@
 """Damage the WAL of a released Loki image after SIGKILL and compare the counter with the entries left."""
 import concurrent.futures, json, pathlib, re, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 
-IMAGE, HERE = sys.argv[1], pathlib.Path(__file__).resolve().parent
+IMAGE, BINARY, HERE = sys.argv[1], (sys.argv[2:] or [None])[0], pathlib.Path(__file__).resolve().parent
 SELECTOR, PUSHES = '{job="wal-test"}', 20
 
 
@@ -21,6 +21,7 @@ class Loki:
     def start(self):
         sh("docker", "run", "-d", "--name", self.name, "--user", "0", "-p", "127.0.0.1::3100",
            "-v", f"{self.data}:/loki", "-v", f"{HERE}/loki.yaml:/etc/loki/test.yaml:ro",
+           *(["-v", f"{BINARY}:/usr/bin/loki:ro"] if BINARY else []),
            IMAGE, "-config.file=/etc/loki/test.yaml")
         self.url = "http://" + sh("docker", "port", self.name, "3100").splitlines()[0]
         for _ in range(120):
@@ -79,6 +80,10 @@ CASES = {
     "cut-last-record-then-write": (1, cut, True, 19, {}),
     "first-segment-deleted": (2, lambda seg, ends: seg.unlink(), False, 0, {"segment": 1.0}),
 }
+
+
+if BINARY:  # built with the reader's error checked: every damaged file is counted
+    CASES = {k: v[:4] + ({} if "intact" in k else {"segment": 1.0},) for k, v in CASES.items()}
 
 
 def run(name):

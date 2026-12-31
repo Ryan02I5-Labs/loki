@@ -51,7 +51,6 @@ jobs:
         working-directory: loki
         run: |
           cp ../test/pkg/ingester/wal_corruption_test.go pkg/ingester/
-          sed -i '/^\/\/ TestRecoverWALReturnsReaderError/,$d' pkg/ingester/wal_corruption_test.go
           go test -race ./pkg/ingester/ -run '^TestIngesterWALCorruptionIsCounted$' -count=5
           rm pkg/ingester/wal_corruption_test.go
       - name: Package tests with the race detector
@@ -62,3 +61,36 @@ jobs:
         if: matrix.variant == 'test-and-fix'
         working-directory: loki
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --timeout 15m --build-tags linux ./pkg/ingester/...
+
+  release-with-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: test
+          sparse-checkout: verify
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: grafana/loki
+          ref: v3.7.11
+          path: loki
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: loki/go.mod
+          cache-dependency-path: loki/go.sum
+      - name: Entrypoint of the image
+        run: docker inspect --format '{{json .Config.Entrypoint}}' "$(docker pull -q "$IMAGE")"
+      - name: Build v3.7.11 with the change
+        working-directory: loki
+        run: |
+          python3 ../test/verify/check_reader_err.py
+          git diff
+          CGO_ENABLED=0 go build -o /tmp/loki ./cmd/loki
+          sha256sum /tmp/loki
+      - name: Damaged files
+        run: python3 test/verify/release_image.py "$IMAGE" /tmp/loki
+    env:
+      IMAGE: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
