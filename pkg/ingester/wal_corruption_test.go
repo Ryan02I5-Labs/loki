@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +28,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
-const walCorruptionTestEntries = 20
+const (
+	walCorruptionTestEntries = 20
+	walPageSize              = 32 * 1024
+)
 
 // TestIngesterWALCorruptionIsCounted damages the WAL between two ingester runs. Each case checks
 // how many entries are recovered and whether the damage shows up in the corruption counter.
@@ -36,6 +40,8 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 		name string
 		// segments is the number of ingester runs that write walCorruptionTestEntries each.
 		segments int
+		// padding is added to every line.
+		padding int
 		// checkpoint writes a checkpoint after the last push.
 		checkpoint bool
 		// pushAfterCheckpoint writes another batch once the checkpoint is complete.
@@ -46,6 +52,9 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 		checkpointAfterDamage bool
 		// damage changes the files. ends[i] is the size of segment 0 after push i of the first run.
 		damage func(t *testing.T, walDir string, ends []int64)
+
+		// expectedSegmentAfterDamage is the counter in the run that pushAfterDamage adds.
+		expectedSegmentAfterDamage float64
 
 		expectedEntries    int
 		expectedSegment    float64
@@ -160,8 +169,9 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 			damage: func(t *testing.T, walDir string, ends []int64) {
 				require.NoError(t, os.Truncate(wlog.SegmentName(walDir, 0), (ends[18]+ends[19])/2))
 			},
-			expectedEntries: 19,
-			expectedSegment: 1,
+			expectedSegmentAfterDamage: 1,
+			expectedEntries:            19,
+			expectedSegment:            1,
 		},
 		{
 			// The checkpoint replaces the damaged segment, so the next run is clean again.
@@ -172,7 +182,43 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 			damage: func(t *testing.T, walDir string, ends []int64) {
 				flipByte(t, wlog.SegmentName(walDir, 0), (ends[9]+ends[10])/2)
 			},
-			expectedEntries: 30,
+			expectedSegmentAfterDamage: 1,
+			expectedEntries:            30,
+		},
+		{
+			name:            "intact WAL with records across pages",
+			segments:        1,
+			padding:         40 * 1024,
+			damage:          func(*testing.T, string, []int64) {},
+			expectedEntries: 20,
+		},
+		{
+			name:     "segment cut at a page boundary inside the last record",
+			segments: 1,
+			padding:  40 * 1024,
+			damage: func(t *testing.T, walDir string, ends []int64) {
+				// The last record starts before this page boundary and ends after it.
+				boundary := ends[19] / walPageSize * walPageSize
+				require.Greater(t, boundary, ends[18])
+				require.NoError(t, os.Truncate(wlog.SegmentName(walDir, 0), boundary))
+			},
+			expectedEntries: 19,
+			expectedSegment: 1,
+		},
+		{
+			name:            "segment cut at a page boundary and another run",
+			segments:        1,
+			padding:         40 * 1024,
+			pushAfterDamage: true,
+			damage: func(t *testing.T, walDir string, ends []int64) {
+				// The last record starts before this page boundary and ends after it.
+				boundary := ends[19] / walPageSize * walPageSize
+				require.Greater(t, boundary, ends[18])
+				require.NoError(t, os.Truncate(wlog.SegmentName(walDir, 0), boundary))
+			},
+			expectedSegmentAfterDamage: 1,
+			expectedEntries:            19,
+			expectedSegment:            1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,7 +230,7 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 			push := func(i *Ingester) {
 				_, err := i.Push(ctx, &logproto.PushRequest{Streams: []logproto.Stream{{
 					Labels:  `{foo="bar"}`,
-					Entries: []logproto.Entry{{Timestamp: start.Add(time.Duration(written) * time.Second), Line: fmt.Sprintf("line %d", written)}},
+					Entries: []logproto.Entry{{Timestamp: start.Add(time.Duration(written) * time.Second), Line: fmt.Sprintf("line %d", written) + strings.Repeat("x", tc.padding)}},
 				}}})
 				require.NoError(t, err)
 				written++
@@ -220,6 +266,8 @@ func TestIngesterWALCorruptionIsCounted(t *testing.T) {
 
 			if tc.pushAfterDamage {
 				i := startWALTestIngester(t, walDir)
+				require.Equal(t, tc.expectedSegmentAfterDamage,
+					testutil.ToFloat64(i.metrics.walCorruptionsTotal.WithLabelValues(walTypeSegment)), "segment corruptions in the run after the damage")
 				for n := 0; n < walCorruptionTestEntries; n++ {
 					push(i)
 				}

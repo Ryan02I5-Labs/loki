@@ -1,6 +1,7 @@
 package ingester
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -233,7 +234,7 @@ func TestRecoverWALReturnsReaderError(t *testing.T) {
 	segment := wlog.SegmentName(dir, 0)
 	data, err := os.ReadFile(segment)
 	require.NoError(t, err)
-	data[7] ^= 0xff // The first byte after the record header.
+	data = bytes.Replace(data, []byte("record"), []byte("damage"), 1)
 	require.NoError(t, os.WriteFile(segment, data, 0o600))
 
 	segments, err := wlog.NewSegmentsReader(dir)
@@ -241,7 +242,8 @@ func TestRecoverWALReturnsReaderError(t *testing.T) {
 	defer segments.Close()
 
 	err = RecoverWAL(context.Background(), wlog.NewReader(segments), NewMemRecoverer())
-	require.ErrorContains(t, err, "unexpected checksum")
+	var corruptionErr *wlog.CorruptionErr
+	require.ErrorAs(t, err, &corruptionErr)
 }
 
 func TestSeriesRecoveryNoDuplicates(t *testing.T) {

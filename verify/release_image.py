@@ -18,9 +18,14 @@ class Loki:
     def __init__(self, name, data):
         self.name, self.data = name, data
 
-    def start(self):
+    def start(self, checkpoint="1h"):
+        config = self.data.with_name(f"{self.name}-{checkpoint}.yaml")
+        text = (HERE / "loki.yaml").read_text()
+        assert text.count("checkpoint_duration: 1h") == 1
+        config.write_text(text.replace("checkpoint_duration: 1h", f"checkpoint_duration: {checkpoint}"))
+        config.chmod(0o644)
         sh("docker", "run", "-d", "--name", self.name, "--user", "0", "-p", "127.0.0.1::3100",
-           "-v", f"{self.data}:/loki", "-v", f"{HERE}/loki.yaml:/etc/loki/test.yaml:ro",
+           "-v", f"{self.data}:/loki", "-v", f"{config}:/etc/loki/test.yaml:ro",
            *(["-v", f"{BINARY}:/usr/bin/loki:ro"] if BINARY else []),
            IMAGE, "-config.file=/etc/loki/test.yaml")
         self.url = "http://" + sh("docker", "port", self.name, "3100").splitlines()[0]
@@ -70,6 +75,17 @@ def cut(seg, ends):
         f.truncate((ends[18] + ends[19]) // 2)
 
 
+def checkpoints(data):
+    return re.findall(r"^checkpoint\.\d+$", sh("sudo", "ls", str(data / "wal")), re.M)
+
+
+def flip_checkpoint(seg, ends):
+    (path,) = seg.parent.glob("checkpoint.*/00000000")
+    data = bytearray(path.read_bytes())
+    data[20] ^= 0xFF
+    path.write_bytes(data)
+
+
 # name: (runs that write, damage, writes again on the damaged files, entries left, corruption counter)
 CASES = {
     "intact": (1, lambda seg, ends: None, False, 20, {}),
@@ -79,11 +95,13 @@ CASES = {
     "cut-last-record": (1, cut, False, 19, {}),
     "cut-last-record-then-write": (1, cut, True, 19, {}),
     "first-segment-deleted": (2, lambda seg, ends: seg.unlink(), False, 0, {"segment": 1.0}),
+    "checkpoint-intact": (1, lambda seg, ends: None, False, 20, {}),
+    "checkpoint-flipped-byte": (1, flip_checkpoint, False, 0, {}),
 }
 
 
 if BINARY:  # built with the reader's error checked: every damaged file is counted
-    CASES = {k: v[:4] + ({} if "intact" in k else {"segment": 1.0},) for k, v in CASES.items()}
+    CASES = {k: v[:4] + ({} if "intact" in k else {k.split("-")[0] if k.startswith("checkpoint") else "segment": 1.0},) for k, v in CASES.items()}
 
 
 def run(name):
@@ -94,12 +112,19 @@ def run(name):
     t0 = (int(time.time()) - 300) * 10**9
     seg = data / "wal" / "00000000"
     for r in range(runs):
-        loki.start()
+        loki.start("10s" if name.startswith("checkpoint") else "1h")
         for n in range(PUSHES):
             loki.push(r * PUSHES + n, t0)
             if r == 0:
                 ends.append(int(sh("sudo", "stat", "-c", "%s", str(seg))))
         assert loki.count(t0) == (r + 1) * PUSHES
+        if name.startswith("checkpoint"):
+            assert not checkpoints(data), "checkpoint finished before the last push"
+            for _ in range(60):
+                if checkpoints(data):
+                    break
+                time.sleep(1)
+            assert checkpoints(data)
         loki.kill()
     assert all(a < b for a, b in zip(ends, ends[1:])), ends
     damage(seg, ends)
@@ -113,7 +138,7 @@ def run(name):
         loki.kill()
     loki.start()
     result = dict(case=name, written=written, recovered=loki.count(t0), corruptions=loki.corruptions())
-    result["log"] = [m for m in loki.logs().splitlines() if "WAL segment recovery finished" in m or "with errors" in m]
+    result["log"] = [m for m in loki.logs().splitlines() if "recovery finished" in m or "with errors" in m]
     loki.kill()
     result["as_expected"] = (result["recovered"], result["corruptions"]) == (left, counter)
     return result

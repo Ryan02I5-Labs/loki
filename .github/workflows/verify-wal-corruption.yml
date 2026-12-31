@@ -45,20 +45,37 @@ jobs:
           go vet ./pkg/ingester/
       - name: New test, 20 runs with the race detector
         working-directory: loki
-        run: go test -race ./pkg/ingester/ -run '^TestRecoverWALReturnsReaderError$' -count=20
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          status=0
+          go test -race ./pkg/ingester/ -run '^TestRecoverWALReturnsReaderError$' -count=20 -v > /tmp/new.txt 2>&1 || status=$?
+          grep -E '^(---|ok|FAIL)|Error:' /tmp/new.txt | sort | uniq -c
+          passed=$(grep -c '^--- PASS' /tmp/new.txt || true)
+          if [ "$VARIANT" = test-and-fix ]; then test "$status" = 0 && test "$passed" = 20
+          else test "$status" = 1 && test "$passed" = 0; fi
       - name: Damaged files, 5 runs with the race detector
-        if: matrix.variant == 'test-and-fix'
+        if: ${{ !cancelled() }}
         working-directory: loki
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
           cp ../test/pkg/ingester/wal_corruption_test.go pkg/ingester/
-          go test -race ./pkg/ingester/ -run '^TestIngesterWALCorruptionIsCounted$' -count=5
+          test -z "$(gofmt -l pkg/ingester)"
+          status=0
+          go test -race ./pkg/ingester/ -run '^TestIngesterWALCorruptionIsCounted$' -count=5 -v > /tmp/damaged.txt 2>&1 || status=$?
           rm pkg/ingester/wal_corruption_test.go
+          grep -E '^ +--- ' /tmp/damaged.txt | sed -E 's/ \([0-9.]+s\)//' | sort | uniq -c
+          grep -E 'Messages:|DATA RACE|panic:' /tmp/damaged.txt | sort | uniq -c || true
+          passed=$(grep -cE '^ +--- PASS' /tmp/damaged.txt || true); failed=$(grep -cE '^ +--- FAIL' /tmp/damaged.txt || true)
+          if [ "$VARIANT" = test-and-fix ]; then test "$status $passed $failed" = "0 80 0"
+          else test "$status $passed $failed" = "1 35 45"; fi
       - name: Package tests with the race detector
-        if: matrix.variant == 'test-and-fix'
+        if: ${{ !cancelled() && matrix.variant == 'test-and-fix' }}
         working-directory: loki
         run: go test -race ./pkg/ingester/... -count=1
       - name: golangci-lint
-        if: matrix.variant == 'test-and-fix'
+        if: ${{ !cancelled() && matrix.variant == 'test-and-fix' }}
         working-directory: loki
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 run --timeout 15m --build-tags linux ./pkg/ingester/...
 
@@ -90,7 +107,9 @@ jobs:
           git diff
           CGO_ENABLED=0 go build -o /tmp/loki ./cmd/loki
           sha256sum /tmp/loki
-      - name: Damaged files
+      - name: Damaged files, released image
+        run: python3 test/verify/release_image.py "$IMAGE"
+      - name: Damaged files, build with the change
         run: python3 test/verify/release_image.py "$IMAGE" /tmp/loki
     env:
       IMAGE: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e

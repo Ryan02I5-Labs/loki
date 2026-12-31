@@ -453,7 +453,7 @@ func recoverGeneric(
 				continue
 			}
 		}
-		// Next returns false at the end of the WAL and at a damaged record. Only Err tells them apart.
+		// Next also returns false on a read error.
 		if err := reader.Err(); err != nil {
 			errCh <- err
 		}
