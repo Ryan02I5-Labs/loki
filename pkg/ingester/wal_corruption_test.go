@@ -19,10 +19,11 @@ import (
 	"github.com/grafana/loki/v3/pkg/distributor/writefailures"
 	"github.com/grafana/loki/v3/pkg/ingester/client"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/querier/plan"
 	loki_runtime "github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/util/constants"
-	lokitestutil "github.com/grafana/loki/v3/pkg/util/testutil"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -200,7 +201,7 @@ func countWALTestEntries(ctx context.Context, t *testing.T, i *Ingester, start t
 		Limit:    1000,
 		Start:    start.Add(-time.Second),
 		End:      start.Add(time.Hour),
-		Plan:     lokitestutil.MustPlan(`{foo="bar"}`),
+		Plan:     &plan.QueryPlan{AST: syntax.MustParseExpr(`{foo="bar"}`)},
 	}, &result))
 
 	var entries int
