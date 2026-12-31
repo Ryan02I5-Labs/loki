@@ -69,21 +69,23 @@ def cut(seg, ends):
         f.truncate((ends[18] + ends[19]) // 2)
 
 
-# name: (runs that write, damage)
+# name: (runs that write, damage, writes again on the damaged files, entries left, corruption counter)
 CASES = {
-    "intact": (1, lambda seg, ends: None),
-    "flipped-byte": (1, flip),
-    "flipped-byte-first-of-two": (2, flip),
-    "cut-last-record": (1, cut),
-    "first-segment-deleted": (2, lambda seg, ends: seg.unlink()),
+    "intact": (1, lambda seg, ends: None, False, 20, {}),
+    "two-intact": (2, lambda seg, ends: None, False, 40, {}),
+    "flipped-byte": (1, flip, False, 10, {}),
+    "flipped-byte-first-of-two": (2, flip, False, 10, {}),
+    "cut-last-record": (1, cut, False, 19, {}),
+    "cut-last-record-then-write": (1, cut, True, 19, {}),
+    "first-segment-deleted": (2, lambda seg, ends: seg.unlink(), False, 0, {"segment": 1.0}),
 }
 
 
 def run(name):
-    runs, damage = CASES[name]
+    runs, damage, again, left, counter = CASES[name]
     data = pathlib.Path(tempfile.mkdtemp(prefix="loki-"))
     data.chmod(0o777)
-    loki, ends = Loki("wal-" + name, data), []
+    loki, ends = Loki("wal-" + data.name, data), []
     t0 = (int(time.time()) - 300) * 10**9
     seg = data / "wal" / "00000000"
     for r in range(runs):
@@ -96,13 +98,24 @@ def run(name):
         loki.kill()
     assert all(a < b for a, b in zip(ends, ends[1:])), ends
     damage(seg, ends)
+    written = runs * PUSHES
+    if again:
+        loki.start()
+        for n in range(PUSHES):
+            loki.push(written + n, t0)
+        written += PUSHES
+        assert loki.count(t0) == left + PUSHES
+        loki.kill()
     loki.start()
-    result = dict(case=name, written=runs * PUSHES, recovered=loki.count(t0), corruptions=loki.corruptions())
+    result = dict(case=name, written=written, recovered=loki.count(t0), corruptions=loki.corruptions())
     result["log"] = [m for m in loki.logs().splitlines() if "WAL segment recovery finished" in m or "with errors" in m]
     loki.kill()
+    result["as_expected"] = (result["recovered"], result["corruptions"]) == (left, counter)
     return result
 
 
-with concurrent.futures.ThreadPoolExecutor(3) as pool:
-    for res in pool.map(run, CASES):
-        print(json.dumps(res, indent=1), flush=True)
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    results = list(pool.map(run, list(CASES) * 3))
+for res in results:
+    print(json.dumps(res), flush=True)
+sys.exit(not all(r["as_expected"] for r in results))

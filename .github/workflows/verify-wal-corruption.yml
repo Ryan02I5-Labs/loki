@@ -49,11 +49,11 @@ jobs:
           go vet ./pkg/ingester/
       - name: New test, 5 runs with the race detector
         working-directory: loki
-        run: go test -race ./pkg/ingester/ -run TestIngesterWALCorruptionIsCounted -count=5 -v
+        run: go test -race ./pkg/ingester/ -run 'TestIngesterWALCorruptionIsCounted|TestRecoverWALReturnsReaderError' -count=5 -v
       - name: Package tests without the new test
         if: always() && matrix.variant == 'reader-err-checked'
         working-directory: loki
-        run: go test ./pkg/ingester/... -skip TestIngesterWALCorruptionIsCounted -count=1
+        run: go test -race ./pkg/ingester/... -skip TestIngesterWALCorruptionIsCounted -count=1
       - name: golangci-lint
         if: always() && matrix.ref == 'main' && matrix.variant == 'reader-err-checked'
         working-directory: loki
