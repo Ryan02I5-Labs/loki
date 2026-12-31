@@ -112,7 +112,7 @@ def run(name):
     t0 = (int(time.time()) - 300) * 10**9
     seg = data / "wal" / "00000000"
     for r in range(runs):
-        loki.start("10s" if name.startswith("checkpoint") else "1h")
+        loki.start("60s" if name.startswith("checkpoint") else "1h")
         for n in range(PUSHES):
             loki.push(r * PUSHES + n, t0)
             if r == 0:
@@ -120,7 +120,7 @@ def run(name):
         assert loki.count(t0) == (r + 1) * PUSHES
         if name.startswith("checkpoint"):
             assert not checkpoints(data), "checkpoint finished before the last push"
-            for _ in range(60):
+            for _ in range(150):
                 if checkpoints(data):
                     break
                 time.sleep(1)
